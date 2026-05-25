@@ -66,4 +66,16 @@ export interface ProjectState {
   activeSprintId: string | null;
 }
 
+export interface ProjectRecord {
+  id: string;
+  name: string;
+  updatedAt: number;
+  project: ProjectState;
+}
+
+export interface ProjectWorkspace {
+  activeProjectId: string;
+  projects: ProjectRecord[];
+}
+
 export type ViewMode = 'map' | 'backlog' | 'board' | 'dashboard';
