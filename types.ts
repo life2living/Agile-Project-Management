@@ -11,13 +11,30 @@ export interface HistoryEntry {
 
 export interface Epic {
   id: string;
+  featureId?: string | null;
+  componentGoalId?: string | null;
+  name: string;
+  order: number;
+}
+
+export interface Feature {
+  id: string;
+  componentGoalId?: string | null;
+  name: string;
+  order: number;
+}
+
+export interface ComponentGoal {
+  id: string;
   name: string;
   order: number;
 }
 
 export interface Story {
   id: string;
-  epicId: string;
+  epicId?: string | null;
+  featureId?: string | null;
+  componentGoalId?: string | null;
   title: string;
   description: string;
   acceptanceCriteria: string[];
@@ -60,6 +77,8 @@ export interface Sprint {
 
 export interface ProjectState {
   productVision: string; // New field
+  componentGoals: ComponentGoal[];
+  features: Feature[];
   epics: Epic[];
   stories: Story[];
   sprints: Sprint[];

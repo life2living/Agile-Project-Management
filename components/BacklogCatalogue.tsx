@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
-import { Story, Sprint, Epic } from '../types';
+import { Story, Sprint, Epic, Feature, ComponentGoal } from '../types';
 import { Calendar, ChevronRight, Layers, ArrowRightCircle, Trophy, History, Users, AlertCircle, Trash2, RotateCcw, XCircle } from 'lucide-react';
 
 interface BacklogCatalogueProps {
   stories: Story[];
+  componentGoals?: ComponentGoal[];
+  features?: Feature[];
   epics: Epic[];
   activeSprint: Sprint | null;
   weatherVelocity: number;
@@ -17,6 +19,8 @@ interface BacklogCatalogueProps {
 
 export const BacklogCatalogue: React.FC<BacklogCatalogueProps> = ({ 
   stories, 
+  componentGoals = [],
+  features = [],
   epics, 
   activeSprint, 
   weatherVelocity,
@@ -31,6 +35,16 @@ export const BacklogCatalogue: React.FC<BacklogCatalogueProps> = ({
 
   // Filter only backlog items (not in a sprint yet)
   const backlogStories = stories.filter(s => s.status === 'Backlog' && !s.sprintId);
+
+  const getWorkItemPath = (story: Story) => {
+    const epic = story.epicId ? epics.find(e => e.id === story.epicId) : null;
+    const featureId = story.featureId ?? epic?.featureId ?? null;
+    const feature = featureId ? features.find(f => f.id === featureId) : null;
+    const componentGoalId = story.componentGoalId ?? epic?.componentGoalId ?? feature?.componentGoalId ?? null;
+    const componentGoal = componentGoalId ? componentGoals.find(goal => goal.id === componentGoalId) : null;
+
+    return [componentGoal?.name, feature?.name, epic?.name].filter(Boolean).join(' / ') || t.productVision;
+  };
   
   // Get items in the active sprint for the "Sprint Backlog" view
   const sprintStories = activeSprint ? stories.filter(s => s.sprintId === activeSprint.id) : [];
@@ -136,7 +150,7 @@ export const BacklogCatalogue: React.FC<BacklogCatalogueProps> = ({
                   />
                 </th>
                 <th className="p-4 text-xs font-semibold text-gray-500 uppercase tracking-wider border-b border-gray-200">{t.story}</th>
-                <th className="p-4 text-xs font-semibold text-gray-500 uppercase tracking-wider border-b border-gray-200">{t.epic}</th>
+                <th className="p-4 text-xs font-semibold text-gray-500 uppercase tracking-wider border-b border-gray-200">{t.workItemPath ?? t.epic}</th>
                 <th className="p-4 text-xs font-semibold text-gray-500 uppercase tracking-wider border-b border-gray-200 text-right">{t.priority}</th>
                 <th className="p-4 text-xs font-semibold text-gray-500 uppercase tracking-wider border-b border-gray-200 text-right">{t.effort}</th>
                 <th className="p-4 w-10 border-b border-gray-200"></th>
@@ -144,8 +158,8 @@ export const BacklogCatalogue: React.FC<BacklogCatalogueProps> = ({
             </thead>
             <tbody className="divide-y divide-gray-100">
               {backlogStories.map(story => {
-                const epic = epics.find(e => e.id === story.epicId);
                 const isRedLight = globalOverCapacityIds.has(story.id);
+                const workItemPath = getWorkItemPath(story);
 
                 return (
                   <tr 
@@ -177,7 +191,7 @@ export const BacklogCatalogue: React.FC<BacklogCatalogueProps> = ({
                     </td>
                     <td className="p-4 text-sm text-gray-600">
                       <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-gray-100 text-gray-800">
-                        {epic?.name}
+                        {workItemPath}
                       </span>
                     </td>
                     <td className={`p-4 text-right font-mono text-sm ${isRedLight ? 'text-red-700 font-bold' : 'text-gray-600'}`}>
