@@ -1,19 +1,28 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { User as SupabaseUser } from '@supabase/supabase-js';
-import { ProjectState, Story, Sprint, Epic, StoryStatus, ViewMode, Language, HistoryEntry, BurndownPoint } from './types';
+import { ProjectState, ProjectWorkspace, Story, Sprint, Epic, StoryStatus, ViewMode, Language, HistoryEntry, BurndownPoint } from './types';
 import { UserStoryMap } from './components/UserStoryMap';
 import { BacklogCatalogue } from './components/BacklogCatalogue';
 import { SprintBoard } from './components/SprintBoard';
 import { Dashboard } from './components/Dashboard';
-import { Map, List, Layout, BarChart3, Rocket, Globe, User, X, Download, Upload, RotateCcw } from 'lucide-react';
+import { Map, List, Layout, BarChart3, Rocket, Globe, User, X, Download, Upload, RotateCcw, FolderKanban, Plus } from 'lucide-react';
 import { translations } from './translations';
 import { parseProjectSnapshot, serializeProjectSnapshot } from './projectPersistence';
+import {
+  appendProject,
+  createWorkspace,
+  getActiveProjectRecord,
+  renameActiveProject,
+  switchActiveProject,
+  updateActiveProject,
+} from './projectWorkspace';
 import { isSupabaseConfigured, supabase } from './supabaseClient';
 import { createProjectDocumentStore } from './supabaseProjectStore';
 import { completeAuthRedirect, getRememberedEmail, rememberEmail } from './authSession';
 import { SIGN_IN_COOLDOWN_SECONDS, sendMagicLinkWithTimeout, verifyEmailOtp } from './authEmail';
 
 const STORAGE_KEY = 'agileflow-project-state-v1';
+const WORKSPACE_STORAGE_KEY = 'agileflow-project-workspace-v1';
 
 // --- MOCK INITIAL DATA ---
 const INITIAL_EPICS: Epic[] = [
@@ -91,6 +100,14 @@ const createInitialProject = (): ProjectState => ({
   activeSprintId: null,
 });
 
+const createBlankProject = (name: string): ProjectState => ({
+  productVision: `Define the product vision for ${name.trim() || 'this project'}.`,
+  epics: [],
+  stories: [],
+  sprints: [],
+  activeSprintId: null,
+});
+
 const loadProject = (): ProjectState => {
   if (typeof window === 'undefined') return createInitialProject();
 
@@ -104,11 +121,36 @@ const loadProject = (): ProjectState => {
   }
 };
 
+const loadWorkspace = (): ProjectWorkspace => {
+  if (typeof window === 'undefined') return createWorkspace(createInitialProject());
+
+  const savedWorkspace = window.localStorage.getItem(WORKSPACE_STORAGE_KEY);
+  if (savedWorkspace) {
+    try {
+      const parsed = JSON.parse(savedWorkspace);
+      if (
+        parsed &&
+        typeof parsed === 'object' &&
+        typeof parsed.activeProjectId === 'string' &&
+        Array.isArray(parsed.projects) &&
+        parsed.projects.length > 0
+      ) {
+        return parsed as ProjectWorkspace;
+      }
+    } catch {
+      // Fall back to the legacy single-project state below.
+    }
+  }
+
+  return createWorkspace(loadProject());
+};
+
 export default function App() {
   const [view, setView] = useState<ViewMode>('map');
   const [lang, setLang] = useState<Language>('en');
   const [currentUser, setCurrentUser] = useState("Product Owner");
-  const [project, setProject] = useState<ProjectState>(loadProject);
+  const [workspace, setWorkspace] = useState<ProjectWorkspace>(loadWorkspace);
+  const [newProjectName, setNewProjectName] = useState('');
 
   const [viewingStoryHistoryId, setViewingStoryHistoryId] = useState<string | null>(null);
   const importInputRef = useRef<HTMLInputElement>(null);
@@ -127,14 +169,26 @@ export default function App() {
   const hasSkippedInitialCloudSave = useRef(false);
 
   const t = translations[lang];
+  const isLocalPreview = !isSupabaseConfigured;
+  const activeProjectRecord = getActiveProjectRecord(workspace);
+  const project = activeProjectRecord.project;
+  const setProject = (updater: React.SetStateAction<ProjectState>) => {
+    setWorkspace(prev => updateActiveProject(
+      prev,
+      currentProject => typeof updater === 'function'
+        ? (updater as (project: ProjectState) => ProjectState)(currentProject)
+        : updater,
+    ));
+  };
   const projectStore = useMemo(
     () => (supabase ? createProjectDocumentStore(supabase) : null),
     [],
   );
 
   useEffect(() => {
+    window.localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(workspace));
     window.localStorage.setItem(STORAGE_KEY, serializeProjectSnapshot(project));
-  }, [project]);
+  }, [workspace, project]);
 
   useEffect(() => {
     if (resendCountdown <= 0) return;
@@ -215,6 +269,23 @@ export default function App() {
   }, [project, authUser, projectStore]);
 
   // --- ACTIONS ---
+
+  const createProjectEntry = () => {
+    const name = newProjectName.trim() || `Project ${workspace.projects.length + 1}`;
+    setWorkspace(prev => appendProject(prev, name, createBlankProject(name)));
+    setNewProjectName('');
+    setView('map');
+  };
+
+  const selectProjectEntry = (projectId: string) => {
+    setWorkspace(prev => switchActiveProject(prev, projectId));
+    setViewingStoryHistoryId(null);
+    setView('map');
+  };
+
+  const renameCurrentProject = (name: string) => {
+    setWorkspace(prev => renameActiveProject(prev, name));
+  };
 
   const createHistoryEntry = (action: string, details?: string): HistoryEntry => ({
     id: `h-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
@@ -855,17 +926,6 @@ export default function App() {
 
   const viewingStory = viewingStoryHistoryId ? project.stories.find(s => s.id === viewingStoryHistoryId) : null;
 
-  if (!isSupabaseConfigured) {
-    return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center p-6">
-        <div className="bg-white border border-gray-200 rounded-lg shadow-sm p-6 max-w-lg">
-          <h1 className="text-xl font-bold text-gray-900 mb-2">AgileFlow AI</h1>
-          <p className="text-sm text-gray-600">{t.supabaseMissing}</p>
-        </div>
-      </div>
-    );
-  }
-
   if (authLoading || cloudLoading) {
     return (
       <div className="min-h-screen bg-gray-50 flex items-center justify-center">
@@ -874,7 +934,7 @@ export default function App() {
     );
   }
 
-  if (!authUser) {
+  if (!authUser && !isLocalPreview) {
     return (
       <div className="min-h-screen bg-gray-50 flex items-center justify-center p-6">
         <div className="w-full max-w-md bg-white border border-gray-200 rounded-lg shadow-sm p-8">
@@ -938,11 +998,11 @@ export default function App() {
   return (
     <div className="flex h-screen w-full bg-gray-50 text-gray-900 font-sans">
       {/* Sidebar Navigation */}
-      <nav className="w-20 bg-gray-900 flex flex-col items-center py-8 gap-8 shrink-0">
+      <nav className="w-20 bg-gray-900 flex flex-col items-center py-8 gap-8 shrink-0 relative">
         <div className="w-10 h-10 bg-blue-600 rounded-xl flex items-center justify-center text-white mb-4 shadow-lg shadow-blue-900/50">
           <Rocket size={24} />
         </div>
-        
+
         <NavBtn icon={<Map />} label={t.map} active={view === 'map'} onClick={() => setView('map')} />
         <NavBtn icon={<List />} label={t.backlog} active={view === 'backlog'} onClick={() => setView('backlog')} />
         <NavBtn icon={<Layout />} label={t.board} active={view === 'board'} onClick={() => setView('board')} />
@@ -961,13 +1021,17 @@ export default function App() {
                    onChange={(e) => setCurrentUser(e.target.value)}
                  />
                  <div className="mt-2 pt-2 border-t border-gray-100">
-                   <div className="text-xs text-gray-500 truncate mb-2">{authUser.email}</div>
-                   <button
-                     onClick={signOut}
-                     className="w-full text-left text-xs font-medium text-red-600 hover:text-red-700"
-                   >
-                     {t.signOut}
-                   </button>
+                   <div className="text-xs text-gray-500 truncate mb-2">
+                     {authUser?.email ?? 'Local preview mode'}
+                   </div>
+                   {authUser && (
+                     <button
+                       onClick={signOut}
+                       className="w-full text-left text-xs font-medium text-red-600 hover:text-red-700"
+                     >
+                       {t.signOut}
+                     </button>
+                   )}
                  </div>
               </div>
            </div>
@@ -1017,10 +1081,58 @@ export default function App() {
 
       {/* Main Content Area */}
       <main className="flex-1 overflow-hidden h-full flex flex-col relative">
+        <div className="shrink-0 border-b border-gray-200 bg-white px-6 py-3 shadow-sm">
+          <div className="flex flex-wrap items-center gap-3 pr-36">
+            <div className="flex items-center gap-2 text-gray-700">
+              <FolderKanban size={18} className="text-blue-600" />
+              <span className="text-xs font-bold uppercase tracking-wide text-gray-500">Project</span>
+            </div>
+            <select
+              value={workspace.activeProjectId}
+              onChange={(event) => selectProjectEntry(event.target.value)}
+              className="h-10 min-w-52 rounded-md border border-gray-200 bg-white px-3 text-sm font-semibold text-gray-900 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+              aria-label="Switch project"
+            >
+              {workspace.projects.map(projectRecord => (
+                <option key={projectRecord.id} value={projectRecord.id}>
+                  {projectRecord.name}
+                </option>
+              ))}
+            </select>
+            <input
+              value={activeProjectRecord.name}
+              onChange={(event) => renameCurrentProject(event.target.value)}
+              className="h-10 min-w-56 flex-1 rounded-md border border-gray-200 px-3 text-sm text-gray-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+              aria-label="Rename current project"
+            />
+            <div className="flex min-w-72 gap-2">
+              <input
+                value={newProjectName}
+                onChange={(event) => setNewProjectName(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') createProjectEntry();
+                }}
+                className="h-10 min-w-0 flex-1 rounded-md border border-gray-200 px-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                placeholder="New project name"
+                aria-label="New project name"
+              />
+              <button
+                onClick={createProjectEntry}
+                className="flex h-10 items-center gap-2 rounded-md bg-gray-900 px-3 text-sm font-medium text-white hover:bg-gray-800"
+              >
+                <Plus size={16} />
+                Create
+              </button>
+            </div>
+          </div>
+        </div>
+        <div className="flex-1 min-h-0 relative">
         <div className="absolute top-4 right-4 z-40 flex items-center gap-2 bg-white/90 border border-gray-200 rounded-full px-3 py-1.5 shadow-sm">
           <span className="w-2 h-2 rounded-full bg-green-500" />
           <span className="text-xs font-medium text-gray-600">
-            {syncStatus === 'saving' ? t.syncSaving : syncStatus === 'error' ? t.syncError : t.syncSaved}
+            {isLocalPreview
+              ? 'Local preview'
+              : syncStatus === 'saving' ? t.syncSaving : syncStatus === 'error' ? t.syncError : t.syncSaved}
           </span>
         </div>
         {view === 'map' && (
@@ -1130,6 +1242,7 @@ export default function App() {
           </div>
         )}
 
+        </div>
       </main>
     </div>
   );
