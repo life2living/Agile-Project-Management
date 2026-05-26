@@ -1,6 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type { User as SupabaseUser } from '@supabase/supabase-js';
-import { ProjectState, Story, Sprint, Epic, StoryStatus, ViewMode, Language, HistoryEntry, BurndownPoint } from './types';
+import React, { useEffect, useRef, useState } from 'react';
+import { ProjectState, Story, Sprint, Epic, Feature, ComponentGoal, StoryStatus, ViewMode, Language, HistoryEntry, BurndownPoint } from './types';
 import { UserStoryMap } from './components/UserStoryMap';
 import { BacklogCatalogue } from './components/BacklogCatalogue';
 import { SprintBoard } from './components/SprintBoard';
@@ -8,19 +7,27 @@ import { Dashboard } from './components/Dashboard';
 import { Map, List, Layout, BarChart3, Rocket, Globe, User, X, Download, Upload, RotateCcw } from 'lucide-react';
 import { translations } from './translations';
 import { parseProjectSnapshot, serializeProjectSnapshot } from './projectPersistence';
-import { isSupabaseConfigured, supabase } from './supabaseClient';
-import { createProjectDocumentStore } from './supabaseProjectStore';
-import { completeAuthRedirect, getRememberedEmail, rememberEmail } from './authSession';
-import { SIGN_IN_COOLDOWN_SECONDS, sendMagicLinkWithTimeout, verifyEmailOtp } from './authEmail';
 
 const STORAGE_KEY = 'agileflow-project-state-v1';
 
 // --- MOCK INITIAL DATA ---
+const INITIAL_COMPONENT_GOALS: ComponentGoal[] = [
+  { id: 'cg1', name: 'Grow Activated Users', order: 1 },
+  { id: 'cg2', name: 'Increase Purchase Confidence', order: 2 },
+];
+
+const INITIAL_FEATURES: Feature[] = [
+  { id: 'f1', componentGoalId: 'cg1', name: 'Account Access', order: 1 },
+  { id: 'f2', componentGoalId: 'cg1', name: 'Product Discovery', order: 2 },
+  { id: 'f3', componentGoalId: 'cg2', name: 'Checkout Experience', order: 1 },
+  { id: 'f4', componentGoalId: 'cg2', name: 'Customer Account Hub', order: 2 },
+];
+
 const INITIAL_EPICS: Epic[] = [
-  { id: 'e1', name: 'User Onboarding', order: 1 },
-  { id: 'e2', name: 'Search & Discovery', order: 2 },
-  { id: 'e3', name: 'Checkout Process', order: 3 },
-  { id: 'e4', name: 'Account Management', order: 4 },
+  { id: 'e1', featureId: 'f1', name: 'User Onboarding', order: 1 },
+  { id: 'e2', featureId: 'f2', name: 'Search & Discovery', order: 1 },
+  { id: 'e3', featureId: 'f3', name: 'Checkout Process', order: 1 },
+  { id: 'e4', featureId: 'f4', name: 'Account Management', order: 1 },
 ];
 
 const INITIAL_STORIES: Story[] = [
@@ -85,6 +92,8 @@ const INITIAL_SPRINTS: Sprint[] = [
 
 const createInitialProject = (): ProjectState => ({
   productVision: "Build the most intuitive and intelligent Agile project management platform powered by AI.",
+  componentGoals: INITIAL_COMPONENT_GOALS,
+  features: INITIAL_FEATURES,
   epics: INITIAL_EPICS,
   stories: INITIAL_STORIES,
   sprints: INITIAL_SPRINTS,
@@ -112,107 +121,12 @@ export default function App() {
 
   const [viewingStoryHistoryId, setViewingStoryHistoryId] = useState<string | null>(null);
   const importInputRef = useRef<HTMLInputElement>(null);
-  const [authUser, setAuthUser] = useState<SupabaseUser | null>(null);
-  const [authLoading, setAuthLoading] = useState(true);
-  const [email, setEmail] = useState(getRememberedEmail);
-  const [otpCode, setOtpCode] = useState('');
-  const [otpVerifying, setOtpVerifying] = useState(false);
-  const [hasRequestedCode, setHasRequestedCode] = useState(false);
-  const [emailSending, setEmailSending] = useState(false);
-  const [resendCountdown, setResendCountdown] = useState(0);
-  const [authMessage, setAuthMessage] = useState('');
-  const [cloudLoading, setCloudLoading] = useState(false);
-  const [syncStatus, setSyncStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
-  const hasLoadedCloudProject = useRef(false);
-  const hasSkippedInitialCloudSave = useRef(false);
 
   const t = translations[lang];
-  const projectStore = useMemo(
-    () => (supabase ? createProjectDocumentStore(supabase) : null),
-    [],
-  );
 
   useEffect(() => {
     window.localStorage.setItem(STORAGE_KEY, serializeProjectSnapshot(project));
   }, [project]);
-
-  useEffect(() => {
-    if (resendCountdown <= 0) return;
-
-    const timeoutId = window.setTimeout(() => {
-      setResendCountdown(prev => Math.max(prev - 1, 0));
-    }, 1000);
-
-    return () => window.clearTimeout(timeoutId);
-  }, [resendCountdown]);
-
-  useEffect(() => {
-    if (!supabase) {
-      setAuthLoading(false);
-      return;
-    }
-
-    completeAuthRedirect(supabase, window.location.href)
-      .then(({ data }) => {
-        setAuthUser(data.session?.user ?? null);
-      })
-      .catch(() => {
-        setAuthMessage(t.signInFailed);
-      })
-      .finally(() => setAuthLoading(false));
-
-    const { data } = supabase.auth.onAuthStateChange((_event, session) => {
-      setAuthUser(session?.user ?? null);
-      hasLoadedCloudProject.current = false;
-      hasSkippedInitialCloudSave.current = false;
-    });
-
-    return () => data.subscription.unsubscribe();
-  }, []);
-
-  useEffect(() => {
-    if (!authUser || !projectStore || hasLoadedCloudProject.current) return;
-
-    const loadSharedProject = async () => {
-      setCloudLoading(true);
-      try {
-        const sharedProject = await projectStore.load();
-        if (sharedProject) {
-          setProject(sharedProject);
-        } else {
-          await projectStore.save(project, authUser.id);
-        }
-        hasLoadedCloudProject.current = true;
-      } catch {
-        setSyncStatus('error');
-      } finally {
-        setCloudLoading(false);
-      }
-    };
-
-    loadSharedProject();
-  }, [authUser, projectStore]);
-
-  useEffect(() => {
-    if (!authUser || !projectStore || !hasLoadedCloudProject.current) return;
-
-    if (!hasSkippedInitialCloudSave.current) {
-      hasSkippedInitialCloudSave.current = true;
-      return;
-    }
-
-    const timeoutId = window.setTimeout(async () => {
-      setSyncStatus('saving');
-      try {
-        await projectStore.save(project, authUser.id);
-        setSyncStatus('saved');
-      } catch {
-        setSyncStatus('error');
-      }
-    }, 700);
-
-    return () => window.clearTimeout(timeoutId);
-  }, [project, authUser, projectStore]);
 
   // --- ACTIONS ---
 
@@ -228,19 +142,47 @@ export default function App() {
     setProject(prev => ({ ...prev, productVision: vision }));
   };
 
-  const addEpic = (name: string) => {
+  const addComponentGoal = (name: string) => {
+    const newComponentGoal: ComponentGoal = {
+      id: `cg-${Date.now()}`,
+      name,
+      order: project.componentGoals.length + 1
+    };
+    setProject(prev => ({ ...prev, componentGoals: [...prev.componentGoals, newComponentGoal] }));
+  };
+
+  const addFeature = (componentGoalId: string | null, name: string) => {
+    const siblingFeatures = project.features.filter(feature => feature.componentGoalId === componentGoalId);
+    const newFeature: Feature = {
+      id: `f-${Date.now()}`,
+      componentGoalId,
+      name,
+      order: siblingFeatures.length + 1
+    };
+    setProject(prev => ({ ...prev, features: [...prev.features, newFeature] }));
+  };
+
+  const addEpic = (parent: { featureId?: string | null; componentGoalId?: string | null }, name: string) => {
+    const siblingEpics = project.epics.filter(epic => (
+      (parent.featureId && epic.featureId === parent.featureId) ||
+      (!parent.featureId && epic.componentGoalId === (parent.componentGoalId ?? null))
+    ));
     const newEpic: Epic = {
       id: `e-${Date.now()}`,
+      featureId: parent.featureId ?? null,
+      componentGoalId: parent.componentGoalId ?? null,
       name,
-      order: project.epics.length + 1
+      order: siblingEpics.length + 1
     };
     setProject(prev => ({ ...prev, epics: [...prev.epics, newEpic] }));
   };
 
-  const addStory = (epicId: string, title: string) => {
+  const addStory = (parent: { epicId?: string | null; featureId?: string | null; componentGoalId?: string | null }, title: string) => {
     const newStory: Story = {
       id: `s-${Date.now()}`,
-      epicId,
+      epicId: parent.epicId ?? null,
+      featureId: parent.featureId ?? null,
+      componentGoalId: parent.componentGoalId ?? null,
       title,
       description: '',
       acceptanceCriteria: [],
@@ -305,6 +247,98 @@ export default function App() {
         ...prev,
         stories: newStories,
         sprints: newSprints
+      };
+    });
+  };
+
+  const deleteFeature = (featureId: string) => {
+    setProject(prev => {
+      const featureEpicIds = prev.epics.filter(e => e.featureId === featureId).map(e => e.id);
+      const featureStories = prev.stories.filter(s => (
+        s.featureId === featureId || (s.epicId ? featureEpicIds.includes(s.epicId) : false)
+      ));
+      let updatedSprints = prev.sprints;
+
+      if (prev.activeSprintId) {
+        const activeSprintId = prev.activeSprintId;
+        const storiesInActive = featureStories.filter(s => s.sprintId === activeSprintId);
+        if (storiesInActive.length > 0) {
+          updatedSprints = prev.sprints.map(sp => {
+            if (sp.id !== activeSprintId) return sp;
+
+            const pointsToRemove = storiesInActive.reduce((sum, s) => sum + s.effort, 0);
+            const completedPointsToRemove = storiesInActive.filter(s => s.status === 'Done').reduce((sum, s) => sum + s.effort, 0);
+            const valueToRemove = storiesInActive.reduce((sum, s) => sum + s.priorityScore, 0);
+            const completedValueToRemove = storiesInActive.filter(s => s.status === 'Done').reduce((sum, s) => sum + s.priorityScore, 0);
+
+            return {
+              ...sp,
+              totalPoints: sp.totalPoints - pointsToRemove,
+              completedPoints: sp.completedPoints - completedPointsToRemove,
+              totalValue: sp.totalValue - valueToRemove,
+              completedValue: sp.completedValue - completedValueToRemove,
+            };
+          });
+        }
+      }
+
+      return {
+        ...prev,
+        features: prev.features.filter(f => f.id !== featureId),
+        epics: prev.epics.filter(e => e.featureId !== featureId),
+        stories: prev.stories.filter(s => s.featureId !== featureId && !(s.epicId ? featureEpicIds.includes(s.epicId) : false)),
+        sprints: updatedSprints
+      };
+    });
+  };
+
+  const deleteComponentGoal = (componentGoalId: string) => {
+    setProject(prev => {
+      const goalFeatureIds = prev.features.filter(f => f.componentGoalId === componentGoalId).map(f => f.id);
+      const goalEpicIds = prev.epics.filter(e => (
+        e.componentGoalId === componentGoalId || (e.featureId ? goalFeatureIds.includes(e.featureId) : false)
+      )).map(e => e.id);
+      const goalStories = prev.stories.filter(s => (
+        s.componentGoalId === componentGoalId ||
+        (s.featureId ? goalFeatureIds.includes(s.featureId) : false) ||
+        (s.epicId ? goalEpicIds.includes(s.epicId) : false)
+      ));
+      let updatedSprints = prev.sprints;
+
+      if (prev.activeSprintId) {
+        const activeSprintId = prev.activeSprintId;
+        const storiesInActive = goalStories.filter(s => s.sprintId === activeSprintId);
+        if (storiesInActive.length > 0) {
+          updatedSprints = prev.sprints.map(sp => {
+            if (sp.id !== activeSprintId) return sp;
+
+            const pointsToRemove = storiesInActive.reduce((sum, s) => sum + s.effort, 0);
+            const completedPointsToRemove = storiesInActive.filter(s => s.status === 'Done').reduce((sum, s) => sum + s.effort, 0);
+            const valueToRemove = storiesInActive.reduce((sum, s) => sum + s.priorityScore, 0);
+            const completedValueToRemove = storiesInActive.filter(s => s.status === 'Done').reduce((sum, s) => sum + s.priorityScore, 0);
+
+            return {
+              ...sp,
+              totalPoints: sp.totalPoints - pointsToRemove,
+              completedPoints: sp.completedPoints - completedPointsToRemove,
+              totalValue: sp.totalValue - valueToRemove,
+              completedValue: sp.completedValue - completedValueToRemove,
+            };
+          });
+        }
+      }
+
+      return {
+        ...prev,
+        componentGoals: prev.componentGoals.filter(goal => goal.id !== componentGoalId),
+        features: prev.features.filter(f => f.componentGoalId !== componentGoalId),
+        epics: prev.epics.filter(e => e.componentGoalId !== componentGoalId && !(e.featureId ? goalFeatureIds.includes(e.featureId) : false)),
+        stories: prev.stories.filter(s => (
+          s.componentGoalId !== componentGoalId &&
+          !(s.featureId ? goalFeatureIds.includes(s.featureId) : false) &&
+          !(s.epicId ? goalEpicIds.includes(s.epicId) : false)
+        )),
+        sprints: updatedSprints
       };
     });
   };
@@ -788,53 +822,6 @@ export default function App() {
     setViewingStoryHistoryId(null);
   };
 
-  const sendSignInLink = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!supabase || !email.trim() || resendCountdown > 0) return;
-
-    setEmailSending(true);
-    setAuthMessage('');
-    rememberEmail(email);
-    setHasRequestedCode(true);
-    setResendCountdown(SIGN_IN_COOLDOWN_SECONDS);
-
-    try {
-      const { error } = await sendMagicLinkWithTimeout(
-        supabase,
-        email.trim(),
-        window.location.href.split('#')[0].split('?')[0],
-      );
-      setAuthMessage(error ? `${t.signInFailed} ${error.message}` : t.magicLinkSent);
-    } catch (error) {
-      setAuthMessage(error instanceof Error ? error.message : t.signInFailed);
-      setResendCountdown(0);
-    } finally {
-      setEmailSending(false);
-    }
-  };
-
-  const verifyCode = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!supabase || !email.trim() || !otpCode.trim()) return;
-
-    setOtpVerifying(true);
-    setAuthMessage('');
-    const { data, error } = await verifyEmailOtp(supabase, email.trim(), otpCode.trim());
-    setOtpVerifying(false);
-
-    if (error) {
-      setAuthMessage(`${t.verifyCodeFailed} ${error.message}`);
-      return;
-    }
-
-    setAuthUser(data.user);
-  };
-
-  const signOut = async () => {
-    if (!supabase) return;
-    await supabase.auth.signOut();
-  };
-
   // --- VIEW HELPERS ---
   const activeSprint = project.sprints.find(s => s.id === project.activeSprintId) || null;
   const activeSprintStories = project.stories.filter(s => s.sprintId === project.activeSprintId);
@@ -854,86 +841,6 @@ export default function App() {
     : 0;
 
   const viewingStory = viewingStoryHistoryId ? project.stories.find(s => s.id === viewingStoryHistoryId) : null;
-
-  if (!isSupabaseConfigured) {
-    return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center p-6">
-        <div className="bg-white border border-gray-200 rounded-lg shadow-sm p-6 max-w-lg">
-          <h1 className="text-xl font-bold text-gray-900 mb-2">AgileFlow AI</h1>
-          <p className="text-sm text-gray-600">{t.supabaseMissing}</p>
-        </div>
-      </div>
-    );
-  }
-
-  if (authLoading || cloudLoading) {
-    return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center">
-        <div className="text-sm font-medium text-gray-500">{t.syncLoading}</div>
-      </div>
-    );
-  }
-
-  if (!authUser) {
-    return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center p-6">
-        <div className="w-full max-w-md bg-white border border-gray-200 rounded-lg shadow-sm p-8">
-          <div className="w-12 h-12 bg-blue-600 rounded-lg flex items-center justify-center text-white mb-6">
-            <Rocket size={26} />
-          </div>
-          <h1 className="text-2xl font-bold text-gray-900">{t.signInTitle}</h1>
-          <p className="text-sm text-gray-500 mt-2 mb-6">{t.signInDesc}</p>
-          <form onSubmit={sendSignInLink} className="space-y-4">
-            <div>
-              <label className="block text-xs font-bold text-gray-500 uppercase mb-1">{t.stepEmail}</label>
-              <input
-                type="email"
-                required
-                value={email}
-                onChange={(event) => setEmail(event.target.value)}
-                className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
-                placeholder="name@company.com"
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={emailSending || resendCountdown > 0}
-              className="w-full py-2.5 bg-gray-900 text-white rounded-md font-medium hover:bg-gray-800 disabled:opacity-60"
-            >
-              {emailSending
-                ? t.sending
-                : resendCountdown > 0
-                  ? `${t.resendIn} ${resendCountdown}s`
-                  : t.sendMagicLink}
-              </button>
-          </form>
-          <form onSubmit={verifyCode} className="space-y-3 mt-5 pt-5 border-t border-gray-100">
-            <div>
-              <label className="block text-xs font-bold text-gray-500 uppercase mb-1">{t.stepCode}</label>
-              <input
-                type="text"
-                inputMode="numeric"
-                  autoComplete="one-time-code"
-                  value={otpCode}
-                  onChange={(event) => setOtpCode(event.target.value.replace(/\D/g, '').slice(0, 6))}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 text-center text-xl tracking-[0.35em] font-mono disabled:bg-gray-50 disabled:text-gray-400"
-                  placeholder="000000"
-                />
-            </div>
-            <button
-              type="submit"
-              disabled={otpVerifying || otpCode.length < 6 || !hasRequestedCode}
-              className="w-full py-2.5 bg-blue-600 text-white rounded-md font-medium hover:bg-blue-700 disabled:opacity-60"
-            >
-              {otpVerifying ? t.verifying : t.verifyCode}
-            </button>
-          </form>
-          <p className="text-xs text-gray-400 mt-3">{t.rememberedEmailNote}</p>
-          {authMessage && <p className="text-sm text-blue-700 mt-4">{authMessage}</p>}
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="flex h-screen w-full bg-gray-50 text-gray-900 font-sans">
@@ -960,15 +867,6 @@ export default function App() {
                    value={currentUser} 
                    onChange={(e) => setCurrentUser(e.target.value)}
                  />
-                 <div className="mt-2 pt-2 border-t border-gray-100">
-                   <div className="text-xs text-gray-500 truncate mb-2">{authUser.email}</div>
-                   <button
-                     onClick={signOut}
-                     className="w-full text-left text-xs font-medium text-red-600 hover:text-red-700"
-                   >
-                     {t.signOut}
-                   </button>
-                 </div>
               </div>
            </div>
 
@@ -1017,29 +915,31 @@ export default function App() {
 
       {/* Main Content Area */}
       <main className="flex-1 overflow-hidden h-full flex flex-col relative">
-        <div className="absolute top-4 right-4 z-40 flex items-center gap-2 bg-white/90 border border-gray-200 rounded-full px-3 py-1.5 shadow-sm">
-          <span className="w-2 h-2 rounded-full bg-green-500" />
-          <span className="text-xs font-medium text-gray-600">
-            {syncStatus === 'saving' ? t.syncSaving : syncStatus === 'error' ? t.syncError : t.syncSaved}
-          </span>
-        </div>
         {view === 'map' && (
           <UserStoryMap 
+            componentGoals={project.componentGoals}
+            features={project.features}
             epics={project.epics} 
             stories={project.stories} 
             productVision={project.productVision}
             t={t}
             onUpdateVision={setProductVision}
+            onAddComponentGoal={addComponentGoal}
+            onAddFeature={addFeature}
             onAddEpic={addEpic}
             onAddStory={addStory}
             onUpdateStory={updateStory}
             onDeleteStory={deleteStory}
+            onDeleteComponentGoal={deleteComponentGoal}
+            onDeleteFeature={deleteFeature}
             onDeleteEpic={deleteEpic}
             onViewHistory={setViewingStoryHistoryId}
           />
         )}
         {view === 'backlog' && (
           <BacklogCatalogue 
+            componentGoals={project.componentGoals}
+            features={project.features}
             epics={project.epics}
             stories={project.stories} 
             activeSprint={activeSprint}

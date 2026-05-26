@@ -28,6 +28,8 @@ const isProjectState = (value: unknown): value is ProjectState => {
   const candidate = value as Partial<ProjectState>;
   return (
     typeof candidate.productVision === 'string' &&
+    Array.isArray(candidate.componentGoals) &&
+    Array.isArray(candidate.features) &&
     Array.isArray(candidate.epics) &&
     Array.isArray(candidate.stories) &&
     Array.isArray(candidate.sprints) &&
